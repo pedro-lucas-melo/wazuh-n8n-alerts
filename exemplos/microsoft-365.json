@@ -1,0 +1,28 @@
+{
+  "id": "demo-100002",
+  "timestamp": "2025-01-15T12:00:00Z",
+  "rule": {
+    "id": "100002",
+    "description": "Mensagem sinalizada no laboratório",
+    "level": 12,
+    "groups": []
+  },
+  "agent": {
+    "name": "mail-lab",
+    "id": "001",
+    "ip": "192.0.2.5"
+  },
+  "data": {
+    "office365": {
+      "Subject": "Teste de entrega",
+      "P1Sender": "origem@example.org",
+      "Recipients": [
+        "teste@example.org"
+      ],
+      "NetworkMessageId": "demo-001",
+      "Verdict": "Phish",
+      "DeliveryAction": "Delivered",
+      "LatestDeliveryLocation": "Inbox"
+    }
+  }
+}

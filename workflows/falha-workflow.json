@@ -1,0 +1,133 @@
+{
+  "name": "Operação | Falha de automação",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        48,
+        208
+      ],
+      "id": "c5150551-d645-54a2-9b79-7ca4b2f7ef5e",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c8154372-0221-5dec-a664-42c2015de5d4",
+              "name": "destinatarios",
+              "value": "soc@example.org",
+              "type": "string"
+            },
+            {
+              "id": "e9ecc2c1-ff69-586a-936d-3ae5166fb20f",
+              "name": "remetente",
+              "value": "alertas@example.org",
+              "type": "string"
+            },
+            {
+              "id": "38ff84c2-77c8-5c61-af4e-e809092e226a",
+              "name": "ambiente",
+              "value": "Laboratório",
+              "type": "string"
+            },
+            {
+              "id": "caebffb6-a018-5a1a-ab8c-469809f1e94c",
+              "name": "janelaThrottleMin",
+              "value": 20,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        272,
+        208
+      ],
+      "id": "2e5a83de-fe34-5ab8-a16a-fa380267d7e3",
+      "name": "Parametros"
+    },
+    {
+      "parameters": {
+        "jsCode": "// MONTAR - e-mail de falha de workflow.\n// O Error Trigger entrega dois formatos: execucao (execution) ou falha de\n// trigger (trigger). Trata os dois e nunca mostra campo vazio.\n//\n// Throttle: se um workflow entra em loop de erro (ex.: SMTP fora), o n8n chama\n// este handler uma vez por execucao falha. Sem limite, uma regra que dispara\n// 300x/dia vira 300 e-mails. Colapsa por workflow+no+mensagem na janela.\n\nconst cfg = $('Parametros').first().json;\nconst janelaMs = (Number(cfg.janelaThrottleMin) || 30) * 60 * 1000;\nconst agora = Date.now();\n\nconst store = $getWorkflowStaticData('global');\nstore.err = store.err || {};\nfor (const k of Object.keys(store.err)) {\n  const g = store.err[k];\n  // so descarta se nao houver repeticoes pendentes de reportar\n  if (agora - g.t > janelaMs && g.sup === 0) delete store.err[k];\n}\n\nconst txt = (v) => String(v == null ? '' : v).trim();\nconst vazio = (v) => txt(v) === '';\nconst esc = (v) => txt(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\nconst corta = (v, n) => { const s = txt(v); return s.length > n ? s.slice(0, n) + '…' : s; };\nconst escUrl = (u) => txt(u).replace(/&/g, '&amp;').replace(/\"/g, '%22');\nconst hash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };\n\nconst saida = [];\n\nfor (const item of $input.all()) {\n  const d    = item.json || {};\n  const wf   = d.workflow  || {};\n  const exec = d.execution || {};\n  const trg  = d.trigger   || {};\n  const erro = exec.error || trg.error || {};\n\n  const nomeWf = txt(wf.name) || 'workflow sem nome';\n  const noFalho = txt(exec.lastNodeExecuted);\n  const msg = txt(erro.message) || 'Erro sem mensagem';\n  const modo = txt(exec.mode || trg.mode);\n\n  // throttle\n  const chave = hash([wf.id, noFalho, msg.slice(0, 120)].join('\\u0001'));\n  const g = store.err[chave];\n  let supAnteriores = 0;\n  if (g && agora - g.t <= janelaMs) { g.sup++; continue; }   // dentro da janela: conta e cala\n  if (g) supAnteriores = g.sup;                              // janela venceu: reporta o acumulado\n  store.err[chave] = { t: agora, sup: 0 };\n\n  const linhas = [];\n  const L = (rot, val, opt) => {\n    opt = opt || {};\n    if (vazio(val)) return;\n    linhas.push(`<tr>\n<td style=\"padding:9px 12px 9px 0;border-bottom:1px solid #f1f1f1;font-weight:600;color:#2b2b2b;font-size:13px;width:34%;vertical-align:top;\">${esc(rot)}</td>\n<td style=\"padding:9px 0;border-bottom:1px solid #f1f1f1;color:${opt.forte ? '#2b2b2b' : '#555555'};font-size:${opt.mono ? '11.5px' : '13px'};${opt.forte ? 'font-weight:700;' : ''}${opt.mono ? 'font-family:Consolas,Monaco,monospace;' : ''}word-break:break-all;overflow-wrap:anywhere;vertical-align:top;\">${esc(val)}</td>\n</tr>`);\n  };\n\n  L('Workflow', nomeWf, { forte: true });\n  L('Nó que falhou', noFalho, { forte: true });\n  L('Erro', 'Consulte os detalhes na execução do n8n.');\n  L('Execução', txt(exec.id));\n  L('Modo', modo);\n  L('Tentativa de', txt(exec.retryOf));\n\n  const chip = (t, cor) => `<span style=\"display:inline-block;background:${cor || '#E7F5F4'};color:${cor ? '#8a2f1f' : '#103E4A'};border-radius:3px;padding:3px 8px;margin:0 6px 6px 0;font-size:11px;font-weight:600;\">${t}</span>`;\n  let chips = chip(esc(nomeWf));\n  if (!vazio(noFalho)) chips += chip(esc(noFalho));\n  if (supAnteriores > 0) chips += chip(`+${supAnteriores} repetidos`, '#fbe9e4');\n\n  const blocoLog = '';\n  const blocoLink = '';\n\n  const html = `<!DOCTYPE html>\n<html lang=\"pt-BR\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0\"><title>Falha de workflow</title></head>\n<body style=\"margin:0;padding:0;background-color:#eef1f0;font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif;\">\n<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"background-color:#eef1f0;\"><tr><td align=\"center\" style=\"padding:24px 12px;\">\n<table role=\"presentation\" width=\"640\" cellspacing=\"0\" cellpadding=\"0\" style=\"max-width:640px;width:100%;table-layout:fixed;background-color:#ffffff;border-radius:10px;overflow:hidden;box-shadow:0 6px 22px rgba(0,0,0,0.10);\">\n\n<tr><td style=\"background-color:#0F3445;padding:14px 22px;\">\n<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\"><tr>\n<td align=\"left\" style=\"vertical-align:middle;\"><span style=\"font:700 14px Arial,sans-serif;letter-spacing:2px;color:#ffffff;\">SOC &nbsp;/&nbsp; LAB</span></td>\n<td align=\"right\" style=\"vertical-align:middle;color:rgba(255,255,255,0.72);font-size:10px;letter-spacing:2px;\">MONITORAMENTO SIEM</td>\n</tr></table></td></tr>\n\n<tr><td style=\"background-color:#FBEAE7;padding:16px 22px;\">\n<table role=\"presentation\" cellspacing=\"0\" cellpadding=\"0\" width=\"100%\"><tr>\n<td style=\"vertical-align:top;padding-right:12px;font-size:24px;line-height:1;\">&#9888;</td>\n<td style=\"vertical-align:top;\">\n<div style=\"font-size:17px;font-weight:600;color:#8a2f1f;line-height:1.3;\">Um workflow do n8n falhou</div>\n<div style=\"font-size:13px;color:#a5604f;line-height:1.45;padding-top:3px;\">Alertas deste workflow podem não ter sido entregues.</div>\n</td></tr></table></td></tr>\n\n<tr><td style=\"padding:12px 22px 4px 22px;\">${chips}</td></tr>\n<tr><td style=\"padding:6px 22px 4px 22px;\"><table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"table-layout:fixed;width:100%;\">${linhas.join('')}</table></td></tr>\n<tr><td>${blocoLog}</td></tr>\n<tr><td>${blocoLink}</td></tr>\n\n<tr><td style=\"padding:4px 22px 20px 22px;\">\n<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"background-color:#fbfbfa;border-left:3px solid #E4C4BD;border-radius:4px;\">\n<tr><td style=\"padding:11px 13px;font-size:12px;color:#4a4a4a;line-height:1.55;\"><strong style=\"color:#B0413E;\">Ação recomendada</strong><br>Abra a execução, veja os dados de entrada do nó que falhou e reexecute se o erro for transitório.</td></tr>\n</table></td></tr>\n\n<tr><td style=\"padding:14px 22px;background-color:#f6f7f8;border-top:1px solid #ececec;font-size:11px;color:#8a8a8a;line-height:1.6;\">\n<strong style=\"color:#6a6a6a;\">${esc(cfg.ambiente)}</strong> &middot; Falha de workflow n8n &middot; Execução ${esc(exec.id)}<br>Alerta automático. Não responda este e-mail.\n</td></tr>\n<tr><td style=\"height:5px;line-height:5px;font-size:0;background-color:#16A394;\">&nbsp;</td></tr>\n</table></td></tr></table></body></html>`;\n\n  saida.push({ json: {\n    html,\n    assunto: `[n8n FALHOU] ${nomeWf}${vazio(noFalho) ? '' : ' · ' + noFalho}`\n  }});\n}\n\nreturn saida;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        208
+      ],
+      "id": "871f954f-53dc-5501-a37c-462c565ed443",
+      "name": "Montar"
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $('Parametros').item.json.remetente }}",
+        "toEmail": "={{ $('Parametros').item.json.destinatarios }}",
+        "subject": "={{ $json.assunto }}",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        720,
+        208
+      ],
+      "id": "41de0ecf-ef7c-567f-a482-fa220f93f442",
+      "name": "Enviar falha",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "webhookId": "03d686f1-44b3-5135-8011-2cbb83687408"
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parametros",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parametros": {
+      "main": [
+        [
+          {
+            "node": "Montar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar": {
+      "main": [
+        [
+          {
+            "node": "Enviar falha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

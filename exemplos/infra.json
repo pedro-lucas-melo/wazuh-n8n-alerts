@@ -1,0 +1,16 @@
+{
+  "id": "demo-204",
+  "timestamp": "2025-01-15T12:00:00Z",
+  "rule": {
+    "id": "204",
+    "description": "Fila de eventos cheia",
+    "level": 12,
+    "groups": []
+  },
+  "agent": {
+    "name": "host-lab-02",
+    "id": "001",
+    "ip": "192.0.2.5"
+  },
+  "data": {}
+}

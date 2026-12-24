@@ -1,0 +1,15 @@
+{
+  "workflow": {
+    "name": "Teste de notificações",
+    "id": "flow-lab"
+  },
+  "execution": {
+    "id": "001",
+    "mode": "trigger",
+    "lastNodeExecuted": "Etapa de teste",
+    "error": {
+      "message": "Falha simulada",
+      "stack": "detalhe-interno-demo"
+    }
+  }
+}

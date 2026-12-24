@@ -1,0 +1,23 @@
+{
+  "id": "demo-31115",
+  "timestamp": "2025-01-15T12:00:00Z",
+  "rule": {
+    "id": "31115",
+    "description": "Requisição sinalizada no ambiente de teste",
+    "level": 12,
+    "groups": [
+      "web"
+    ]
+  },
+  "agent": {
+    "name": "web-lab-01",
+    "id": "001",
+    "ip": "192.0.2.5"
+  },
+  "data": {
+    "srcip": "198.51.100.25",
+    "url": "/catalogo?busca=teste",
+    "protocol": "GET",
+    "id": "403"
+  }
+}

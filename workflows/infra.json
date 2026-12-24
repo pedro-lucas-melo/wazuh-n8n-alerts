@@ -1,0 +1,205 @@
+{
+  "name": "SIEM | Saúde dos agentes e servidores",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lab-soc-infra",
+        "authentication": "basicAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        48,
+        208
+      ],
+      "id": "de435f66-501e-5768-ae57-0858e67d9408",
+      "name": "Webhook",
+      "webhookId": "d2781c23-4b09-5877-8f7f-5a86a5fc4488"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "219a6c89-4190-558f-a299-c9867d7e3103",
+              "name": "destinatarios",
+              "value": "soc@example.org",
+              "type": "string"
+            },
+            {
+              "id": "2058eb49-04c9-52df-ad9d-21b7e7fe319c",
+              "name": "remetente",
+              "value": "alertas@example.org",
+              "type": "string"
+            },
+            {
+              "id": "93007501-3c26-5e8c-ba7a-52a285509dca",
+              "name": "ambiente",
+              "value": "Laboratório",
+              "type": "string"
+            },
+            {
+              "id": "4feee022-f1b8-5e99-94a8-475d59ee5787",
+              "name": "janelaDedupMin",
+              "value": 10,
+              "type": "number"
+            },
+            {
+              "id": "d19b20bd-b01a-57e4-9279-3275ba69ac2a",
+              "name": "limiteFlood",
+              "value": 0,
+              "type": "number"
+            },
+            {
+              "id": "10ba815a-f00c-593a-8959-247bb9ddb933",
+              "name": "wazuhBase",
+              "value": "https://siem.example.org",
+              "type": "string"
+            },
+            {
+              "id": "de172445-7fad-5571-a79e-6076c9d5b727",
+              "name": "wazuhIndex",
+              "value": "wazuh-alerts-*",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        272,
+        208
+      ],
+      "id": "2ef6e151-8839-587e-9c97-c9ec56292abd",
+      "name": "Parametros"
+    },
+    {
+      "parameters": {
+        "jsCode": "// A chave de deduplicação é específica para esta categoria.\nconst cfg = $('Parametros').first().json;\nconst janelaMs = (Number(cfg.janelaDedupMin) || 10) * 60 * 1000;\nconst limiteFlood = Number(cfg.limiteFlood) || 0;\nconst agora = Date.now();\n\nconst store = $getWorkflowStaticData('global');\nstore.fp = store.fp || {};\nstore.flood = store.flood || {};\n\nfor (const k of Object.keys(store.fp)) {\n  if (agora - store.fp[k] > janelaMs) delete store.fp[k];\n}\nfor (const k of Object.keys(store.flood)) {\n  const g = store.flood[k];\n  if (agora - g.t > janelaMs) {\n    // preserva a entrada se houver suprimidos ainda nao reportados\n    if (g.sup > 0) { g.t = agora; g.n = 0; } else { delete store.flood[k]; }\n  }\n}\n\n// normaliza campo que pode chegar como array, string ou ausente\nconst lista = (v) => Array.isArray(v) ? v.join(',') : (v == null ? '' : String(v));\n\n// djb2 - hash estavel, sem dependencia externa\nconst hash = (s) => {\n  let h = 5381;\n  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;\n  return h.toString(36);\n};\n\nconst saida = [];\n\nfor (const item of $input.all()) {\n  const b = item.json.body || {};\n  const rule = b.rule || {};\n  const data = b.data || {};\n  const win = data.win || {};\n  const ev = win.eventdata || {};\n  const o365 = data.office365 || {};\n  const vt = data.virustotal || {};\n\n  const idsAceitos = ['204', '61112', '5108'];\n  if (!idsAceitos.includes(String(rule.id))) continue;\n\n  // colapso deliberado por agente+regra: sao eventos de estado, nao de conteudo\n  const identidade = [rule.id, b.agent?.name];\n  // --- camada 1: conteudo ---\n  const fp = hash(identidade.map(v => String(v == null ? '' : v)).join('\\u0001'));\n  if (store.fp[fp]) continue;\n  store.fp[fp] = agora;\n\n  item.json._suprimidos = 0;\n\n  saida.push(item);\n}\n\nreturn saida;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        208
+      ],
+      "id": "ff288c4b-3ec8-5ce1-b258-3239b221abde",
+      "name": "Triagem"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================================\n// MONTAR - transforma o alerta Wazuh nos pedacos de HTML que o no HTML injeta.\n// Regra de ouro: campo vazio NAO vira linha. Nada de \"N/D\".\n// O bloco marcado ESPECIFICO e a unica parte que muda entre os workflows.\n// ============================================================================\n\nconst cfg  = $('Parametros').first().json;\nconst BASE = String(cfg.wazuhBase  || 'https://siem.example.org').replace(/\\/+$/, '');\nconst IDX  = String(cfg.wazuhIndex || 'wazuh-alerts-*');\n\n// --- helpers ---------------------------------------------------------------\nconst txt = (v) => Array.isArray(v) ? v.filter(x => x != null).join(', ') : String(v == null ? '' : v).trim();\n\nconst vazio = (v) => {\n  const s = txt(v);\n  return s === '' || s === '()' || s === '-' || s === 'null' || s === 'undefined';\n};\n\nconst esc = (v) => txt(v)\n  .replace(/&/g, '&amp;').replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\n\n// escapa URL para uso em href (& vira &amp;)\nconst escUrl = (u) => txt(u).replace(/&/g, '&amp;').replace(/\"/g, '%22');\n\nconst corta = (v, n) => { const s = txt(v); return s.length > n ? s.slice(0, n) + '…' : s; };\n\n// primeiro valor nao vazio de uma lista de candidatos\nconst prim = (...vs) => { for (const v of vs) if (!vazio(v)) return txt(v); return ''; };\n\n// data local do agente, como o Wazuh mandou (sem depender de fuso do n8n)\nconst dataBr = (ts) => {\n  const m = txt(ts).match(/^(\\d{4})-(\\d{2})-(\\d{2})[T ](\\d{2}):(\\d{2}):(\\d{2})/);\n  return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}:${m[6]}` : txt(ts);\n};\n\n// --- link para o Wazuh -----------------------------------------------------\n// Percent-encode so do que quebra URL dentro do fragmento (#...).\nconst encQ = (s) => txt(s)\n  .replace(/%/g, '%25').replace(/ /g, '%20')\n  .replace(/\"/g, '%22').replace(/#/g, '%23');\n\nconst urlDiscover = (kuery, from, to) =>\n  BASE + '/app/data-explorer/discover#?_a=(discover:(columns:!(_source),isDirty:!f,sort:!()),'\n  + `metadata:(indexPattern:'${IDX}',view:discover))`\n  + `&_g=(filters:!(),refreshInterval:(pause:!t,value:0),time:(from:'${from}',to:'${to}'))`\n  + `&_q=(filters:!(),query:(language:kuery,query:'${encQ(kuery)}'))`;\n\nconst saida = [];\n\nfor (const item of $input.all()) {\n  const b    = item.json.body || {};\n  const rule = b.rule  || {};\n  const data = b.data  || {};\n  const win  = data.win || {};\n  const ev   = win.eventdata || {};\n  const sys  = win.system    || {};\n  const o365 = data.office365 || {};\n  const vt   = data.virustotal || {};\n\n  const regraId = txt(rule.id);\n  const nivel   = txt(rule.level);\n  const agente  = txt(b.agent && b.agent.name);\n  const quando  = dataBr(b.timestamp);\n\n  // este alerta exato (janela de +-15 min em torno do evento)\n  const tsEv = new Date(b.timestamp);\n  const ms   = isNaN(tsEv.getTime()) ? Date.now() : tsEv.getTime();\n  const linkAlerta = urlDiscover(\n    vazio(b.id) ? `rule.id:${regraId} and agent.name:\"${agente}\"` : `id:\"${txt(b.id)}\"`,\n    new Date(ms - 15 * 60000).toISOString(),\n    new Date(ms + 15 * 60000).toISOString()\n  );\n  // toda a regra nos ultimos 7 dias - serve para coletar/dimensionar\n  const linkRegra = urlDiscover(`rule.id:${regraId}`, 'now-7d', 'now');\n\n  // linhas: so entram se tiverem valor\n  const linhas = [];\n  const L = (rot, val, opt) => {\n    opt = opt || {};\n    if (vazio(val)) return;\n    linhas.push({\n      r: rot,\n      v: opt.html ? txt(val) : esc(val),\n      forte: !!opt.forte,\n      mono: !!opt.mono\n    });\n  };\n\n  let titulo = '', icone = '&#128276;', acao = '';\n\n  // ==========================================================================\n  // >>> ESPECIFICO\n  titulo = 'Alerta de infraestrutura';\n  icone  = '&#128295;';\n\n  L('Agente', prim(agente) + (vazio(b.agent && b.agent.id) ? '' : ' (id ' + txt(b.agent.id) + ')'), { forte: true });\n  L('IP do agente', prim(b.agent && b.agent.ip), { mono: true });\n\n  if (regraId === '204') {\n    L('Impacto', 'Fila de eventos cheia. Verifique possíveis perdas de telemetria.');\n    acao = 'Revise buffer e as diretivas localfile do agente. Reduza a origem do flood antes de aumentar a fila.';\n\n  } else if (regraId === '61112') {\n    L('Dispositivo', prim(ev.friendlyName, (win.umdfDeviceOffline || {}).friendlyName), { forte: true });\n    L('Reinícios', prim((win.umdfDeviceOffline || {}).restartCount));\n    L('Eventos na janela', prim(rule.frequency));\n    L('Máquina', prim(sys.computer, agente));\n    acao = 'Confirme o estado do dispositivo e avalie o histórico de reinícios.';\n\n  } else if (regraId === '5108') {\n    L('Impacto', 'Verifique se a falta de memória interrompeu algum serviço.');\n    acao = 'Verifique qual processo foi encerrado e o consumo de memória do host. Risco de indisponibilidade.';\n\n  } else {\n    L('Severidade do evento', prim(sys.severityValue));\n    L('Eventos na janela', prim(rule.frequency));\n    acao = 'Verifique a saúde do agente e do host no Wazuh.';\n  }\n\n  // <<< ESPECIFICO\n  // ==========================================================================\n\n  // --- renderizacao --------------------------------------------------------\n  const chip = (t) => `<span style=\"display:inline-block;background:#E7F5F4;color:#103E4A;border-radius:3px;padding:3px 8px;margin:0 6px 6px 0;font-size:11px;font-weight:600;letter-spacing:.3px;\">${t}</span>`;\n\n  let chips = chip('Regra ' + esc(regraId)) + chip('Nível ' + esc(nivel)) + chip(esc(quando));\n  if (!vazio(agente)) chips += chip(esc(agente));\n  if (Number(item.json._suprimidos) > 0) {\n    chips += `<span style=\"display:inline-block;background:#f6e9e5;color:#8a4b32;border-radius:3px;padding:3px 8px;margin:0 6px 6px 0;font-size:11px;font-weight:600;\">+${Number(item.json._suprimidos)} suprimido(s)</span>`;\n  }\n\n  const linhasHtml = linhas.map(l => `<tr>\n<td style=\"padding:9px 12px 9px 0;border-bottom:1px solid #f1f1f1;font-weight:600;color:#2b2b2b;font-size:13px;width:34%;vertical-align:top;\">${esc(l.r)}</td>\n<td style=\"padding:9px 0;border-bottom:1px solid #f1f1f1;color:${l.forte ? '#2b2b2b' : '#555555'};font-size:${l.mono ? '11.5px' : '13px'};${l.forte ? 'font-weight:700;' : ''}${l.mono ? \"font-family:Consolas,Monaco,monospace;\" : ''}word-break:break-all;overflow-wrap:anywhere;vertical-align:top;\">${l.v}</td>\n</tr>`).join('');\n\n  const blocoLog = ''; // Detalhes brutos ficam no console.\n\n  const blocoLinks = `<div style=\"padding:16px 22px 8px 22px;\">\n<table role=\"presentation\" cellspacing=\"0\" cellpadding=\"0\"><tr>\n<td style=\"background-color:#0F3445;border-radius:5px;\">\n<a href=\"${escUrl(linkAlerta)}\" style=\"display:inline-block;padding:10px 20px;color:#ffffff;font-size:13px;font-weight:600;text-decoration:none;font-family:'Segoe UI',Tahoma,sans-serif;\">Abrir este alerta no Wazuh &rsaquo;</a>\n</td></tr></table>\n<div style=\"padding-top:9px;font-size:11.5px;\">\n<a href=\"${escUrl(linkRegra)}\" style=\"color:#0F3445;text-decoration:underline;\">Ver todos os alertas da regra ${esc(regraId)} (7 dias)</a>\n</div>\n</div>`;\n\n  const rodape = `<strong style=\"color:#6a6a6a;\">${esc(cfg.ambiente)}</strong> &middot; Regra ${esc(regraId)} &middot; Nível ${esc(nivel)} &middot; ID ${esc(b.id)}<br>Alerta automático gerado por Wazuh + n8n. Não responda este e-mail.`;\n\n  const assunto = `[SIEM${vazio(agente) ? '' : ' · ' + agente}] ${regraId} · ${corta(prim(rule.description, titulo), 90)}`;\n\n  Object.assign(item.json, {\n    titulo, icone, acao, chips, assunto,\n    descricao: esc(corta(rule.description, 180)),\n    linhas: linhasHtml,\n    blocoLog, blocoLinks, rodape,\n    linkAlerta, linkRegra, regraId\n  });\n\n  saida.push(item);\n}\n\nreturn saida;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        208
+      ],
+      "id": "49376884-38b7-5438-b265-5a3c034cc08c",
+      "name": "Montar"
+    },
+    {
+      "parameters": {
+        "html": "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>{{ $json.titulo }}</title>\n</head>\n<body style=\"margin:0;padding:0;background-color:#eef1f0;font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif;\">\n<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"background-color:#eef1f0;\">\n<tr><td align=\"center\" style=\"padding:24px 12px;\">\n\n<table role=\"presentation\" width=\"640\" cellspacing=\"0\" cellpadding=\"0\" style=\"max-width:640px;width:100%;table-layout:fixed;background-color:#ffffff;border-radius:10px;overflow:hidden;box-shadow:0 6px 22px rgba(0,0,0,0.10);\">\n\n  <!-- marca -->\n  <tr>\n    <td style=\"background-color:#0F3445;padding:14px 22px;\">\n      <table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\">\n        <tr>\n          <td align=\"left\" style=\"vertical-align:middle;\">\n            <span style=\"font:700 14px Arial,sans-serif;letter-spacing:2px;color:#ffffff;\">SOC &nbsp;/&nbsp; LAB</span>\n          </td>\n          <td align=\"right\" style=\"vertical-align:middle;color:rgba(255,255,255,0.72);font-size:10px;letter-spacing:2px;\">MONITORAMENTO SIEM</td>\n        </tr>\n      </table>\n    </td>\n  </tr>\n\n  <!-- titulo + descricao da regra -->\n  <tr>\n    <td style=\"background-color:#E7F5F4;padding:16px 22px;\">\n      <table role=\"presentation\" cellspacing=\"0\" cellpadding=\"0\" width=\"100%\">\n        <tr>\n          <td style=\"vertical-align:top;padding-right:12px;font-size:24px;line-height:1;\">{{ $json.icone }}</td>\n          <td style=\"vertical-align:top;\">\n            <div style=\"font-size:17px;font-weight:600;color:#103E4A;line-height:1.3;\">{{ $json.titulo }}</div>\n            <div style=\"font-size:13px;color:#41606D;line-height:1.45;padding-top:3px;\">{{ $json.descricao }}</div>\n          </td>\n        </tr>\n      </table>\n    </td>\n  </tr>\n\n  <!-- chips: regra / nivel / data / agente -->\n  <tr>\n    <td style=\"padding:12px 22px 4px 22px;\">{{ $json.chips }}</td>\n  </tr>\n\n  <!-- campos especificos -->\n  <tr>\n    <td style=\"padding:6px 22px 4px 22px;\">\n      <table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"table-layout:fixed;width:100%;\">{{ $json.linhas }}</table>\n    </td>\n  </tr>\n\n  <!-- log bruto (some quando nao ha) -->\n  <tr><td>{{ $json.blocoLog }}</td></tr>\n\n  <!-- botoes wazuh -->\n  <tr><td>{{ $json.blocoLinks }}</td></tr>\n\n  <!-- acao recomendada -->\n  <tr>\n    <td style=\"padding:4px 22px 20px 22px;\">\n      <table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"background-color:#fbfbfa;border-left:3px solid #16A394;border-radius:4px;\">\n        <tr><td style=\"padding:11px 13px;font-size:12px;color:#4a4a4a;line-height:1.55;\"><strong style=\"color:#0F3445;\">Ação recomendada</strong><br>{{ $json.acao }}</td></tr>\n      </table>\n    </td>\n  </tr>\n\n  <!-- rodape -->\n  <tr>\n    <td style=\"padding:14px 22px;background-color:#f6f7f8;border-top:1px solid #ececec;font-size:11px;color:#8a8a8a;line-height:1.6;\">\n      {{ $json.rodape }}\n    </td>\n  </tr>\n  <tr><td style=\"height:5px;line-height:5px;font-size:0;background-color:#16A394;\">&nbsp;</td></tr>\n\n</table>\n</td></tr></table>\n</body>\n</html>\n"
+      },
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.2,
+      "position": [
+        944,
+        208
+      ],
+      "id": "cd176769-4535-540b-9505-92c68f856e5b",
+      "name": "HTML"
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $('Parametros').item.json.remetente }}",
+        "toEmail": "={{ $('Parametros').item.json.destinatarios }}",
+        "subject": "={{ $('Montar').item.json.assunto }}",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1168,
+        208
+      ],
+      "id": "462a836d-666a-5cb5-a23e-749cd109328f",
+      "name": "Enviar alerta",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "webhookId": "42220909-750c-5ba1-80ca-13103492a816"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parametros",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parametros": {
+      "main": [
+        [
+          {
+            "node": "Triagem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Triagem": {
+      "main": [
+        [
+          {
+            "node": "Montar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTML": {
+      "main": [
+        [
+          {
+            "node": "Enviar alerta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar": {
+      "main": [
+        [
+          {
+            "node": "HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
