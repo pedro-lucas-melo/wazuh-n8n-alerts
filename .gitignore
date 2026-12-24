@@ -1,0 +1,32 @@
+# Configuração local e segredos
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.ovpn
+.n8n/
+credentials*.json
+
+# Evidências e arquivos gerados no laboratório
+evidencias/
+evidence/
+originais/
+*.log
+*.pcap
+*.pcapng
+*.har
+*.tgz
+*.tar
+*.zip
+*.gz
+*.bak
+*.pdf
+*.sqlite*
+*.rdb
+*.aof
+node_modules/
+.DS_Store
+Thumbs.db
